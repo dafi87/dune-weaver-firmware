@@ -19,6 +19,7 @@
 
 #include "SettingsDefinitions.h"  // gcode_echo, homing_mode
 #include "System.h"               // set_motor_steps_from_mpos (crash home)
+#include "Kinematics/RhoHome.h"
 #include "Kinematics/ThetaRho.h"  // active(): $Sand/Home's crash/offset logic is polar-only
 #include "Machine/LimitPin.h"
 #include "Job.h"
@@ -501,10 +502,8 @@ void protocol_main_loop() {
 
         // Run a web-requested goto (/sand_goto) here in the main task: build an
         // absolute G1 move to the target theta/rho and let the gcode parser /
-        // planner run in this task only.  We use G1 (not $J= jog) because jog
-        // applies X/Y in motor units, bypassing the ThetaRho cartesian->motor
-        // transform; G1 goes through kinematics exactly like a .thr move, so
-        // theta is in radians and rho in 0..1.  Dropped (not latched) unless
+        // planner run in this task only.  G1 uses absolute theta/rho coordinates just like
+        // a .thr move.  Dropped (not latched) unless
         // Idle, so it never fires after a pattern that was running at request.
         if (rtStartGoto) {
             rtStartGoto = false;
@@ -892,39 +891,45 @@ void protocol_do_start_home() {
 
 // Crash ("sensorless") homing for the ThetaRho table: no limit switch, no stall
 // detection (plain stepsticks).  Drive the rho (Y) carriage blindly into its
-// physical centre stop, then declare that position theta=0, rho=0.
-//
-// Runs ONLY in protocol_main_loop (the main task) for the same reason as $H: the
-// blocking buffer-synchronize below pumps segment prep, which must not race the
-// main loop's own prep (see rtStartHome).  We use a $J= jog, not G1, so motion
-// is applied to the Y MOTOR directly (bypassing the ThetaRho coupling) -- only
-// rho drives into the stop; theta is left in place and simply zeroed.
-static void protocol_run_crash_home(float theta_offset_rad) {
-    // Clear the power-on Unhomed alarm so jog motion is permitted.
-    if (state_is(State::Alarm)) {
-        char unlock[] = "$X";
-        execute_line(unlock, allChannels, AuthenticationLevel::LEVEL_GUEST);
+// physical centre stop, then optionally pull away before declaring rho=0.
+// Run only on the main task, which owns realtime processing and segment prep.
+static bool crash_home_jog(float deltaRho) {
+    char jog[LINE_BUFFER_SIZE];
+    snprintf(jog, sizeof(jog), "$J=G91 G21 Y%.7f F%d", deltaRho, CRASH_HOME_FEED_MM_MIN);
+    const auto start = get_axis_motor_steps(Y_AXIS);
+    const auto steps = mpos_to_steps(deltaRho * Kinematics::ThetaRho::rhoMm(), Y_AXIS);
+    if (!steps || execute_line(jog, allChannels, AuthenticationLevel::LEVEL_GUEST) != Error::Ok) {
+        return false;
     }
 
-    // Jog the full rho travel so the carriage reaches the stop regardless of
-    // where it started.  Jog distance is in Y-motor mm (kinematics bypassed).
-    float dist = 50.0f;  // safe fallback if the axis/travel isn't configured
-    if (config && config->_axes && config->_axes->_numberAxis > Y_AXIS && config->_axes->_axis[Y_AXIS]) {
-        float mt = config->_axes->_axis[Y_AXIS]->_maxTravel;
-        if (mt > 0.0f) {
-            dist = mt;
+    protocol_buffer_synchronize();
+    // The planner can empty before the stepper finishes the last jog segment.
+    while (!sys.abort && state_is(State::Jog)) {
+        protocol_execute_realtime();
+    }
+    // A cancelled jog can also return to Idle. Check emitted pulses (not
+    // physical stall detection), allowing one step for endpoint rounding.
+    const int64_t actual = int64_t(get_axis_motor_steps(Y_AXIS)) - start;
+    return !sys.abort && state_is(State::Idle) && actual != 0 && actual >= steps - 1LL && actual <= steps + 1LL;
+}
+
+static void protocol_run_crash_home(float theta_offset_rad) {
+    if (state_is(State::Alarm)) {
+        char unlock[] = "$X";
+        if (execute_line(unlock, allChannels, AuthenticationLevel::LEVEL_GUEST) != Error::Ok) {
+            return;
         }
     }
 
-    // Y homes negative -> drive toward the rho=0 (centre) stop.
-    char jog[LINE_BUFFER_SIZE];
-    snprintf(jog, sizeof(jog), "$J=G91 Y-%.3f F%d", dist, CRASH_HOME_FEED_MM_MIN);
-    execute_line(jog, allChannels, AuthenticationLevel::LEVEL_GUEST);
-
-    // Wait for the carriage to reach (and skip steps against) the stop.
-    protocol_buffer_synchronize();
-    if (sys.abort) {
-        return;  // a reset/abort interrupted the crash; leave state as-is
+    if (!config || !config->_axes || config->_axes->_numberAxis <= Y_AXIS || !config->_axes->_axis[Y_AXIS] ||
+        !Kinematics::runRhoHome(config->_axes->_axis[Y_AXIS]->_maxTravel, Kinematics::ThetaRho::rhoMm(),
+                                Kinematics::ThetaRho::rhoHomePulloffMm(), crash_home_jog)) {
+        if (!sys.abort && state_is(State::Idle)) {
+            Machine::Homing::set_axis_unhomed(Y_AXIS);
+            protocol_do_alarm((void*)ExecAlarm::Unhomed);
+        }
+        log_error("Crash home failed: check Y travel, pull-off and jog completion");
+        return;
     }
 
     // Declare this position theta=offset, rho=0 and mark both axes homed so the

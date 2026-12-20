@@ -90,6 +90,9 @@ namespace Kinematics {
         // here, plain cartesian mm (G-code patterns) on CoreXY/Cartesian.
         static bool active() { return _instance != nullptr; }
 
+        static float rhoMm() { return _instance->_rho_mm; }
+        static float rhoHomePulloffMm() { return _instance->_rho_home_pulloff_mm; }
+
         ~ThetaRho() {}
 
     private:
@@ -100,6 +103,7 @@ namespace Kinematics {
         // Configuration
         float _theta_mm_per_rev = 50.0f;   // X motor mm per full theta revolution
         float _rho_mm           = 20.0f;   // Y motor mm for rho 0 -> 1
+        float _rho_home_pulloff_mm = 0.0f;  // outward Y motor mm before setting crash-home zero
         float _gear_ratio       = 10.0f;   // theta:rho mechanical coupling ratio; 0 disables
         bool  _invert_coupling  = false;
         float _default_feed     = 100.0f;  // initial value for the $THR/Feed setting; 0 = use modal F

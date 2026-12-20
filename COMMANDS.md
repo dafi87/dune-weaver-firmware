@@ -134,7 +134,15 @@ curl "$B/command?plain=\$Sand/HomeOnBoot=OFF"    # skip homing at boot (ON, the 
 - **Crash** mode: drives the rho (Y) carriage blindly into its physical center stop
   (no switch, no stall detection — plain stepsticks), then declares that position
   theta=0, rho=0. Theta is **not** moved, just zeroed in place. Jog feed is a fixed
-  gentle seek rate; overshoot is full rho travel + margin.
+  gentle seek rate. Y `max_travel_mm` is the normalized inward jog (e.g. 1.1
+  for 110% of a radius). Optionally set `kinematics.ThetaRho.rho_home_pulloff_mm`
+  to move outward from the stop before setting rho=0. This is Y **motor mm**,
+  defaults to 0 (disabled) and must be smaller than `rho_mm`. Sensor homes
+  are unchanged. Reduce `rho_mm` to leave enough clearance at the rim.
+  For example, with an original 20 motor-mm radius and a quiet interval
+  0.007–0.995, use a 0.14 pull-off and a 19.76 span. Verify the inward
+  seek still covers the full range including the pull-off. Re-home after
+  changing these values. A blind home still drives against the stop.
 - **Theta offset** (`$Sand/ThetaOffset`, degrees): applied at home time by **both**
   modes — pattern theta=0 is placed that many degrees from the home reference (the
   limit switch in sensor mode, the crash position in crash mode). Idle-gated;

@@ -25,6 +25,7 @@ namespace Kinematics {
     void ThetaRho::group(Configuration::HandlerBase& handler) {
         handler.item("theta_mm_per_rev", _theta_mm_per_rev, 0.1f, 1000.0f);
         handler.item("rho_mm", _rho_mm, 0.1f, 1000.0f);
+        handler.item("rho_home_pulloff_mm", _rho_home_pulloff_mm, 0.0f, 1000.0f);
         handler.item("gear_ratio", _gear_ratio, 0.0f, 1000.0f);
         handler.item("invert_coupling", _invert_coupling);
         handler.item("default_feed_mm_per_min", _default_feed, 0.0f, 100000.0f);
